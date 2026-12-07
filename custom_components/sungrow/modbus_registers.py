@@ -436,6 +436,28 @@ SH_RT_INPUT_POINTS: tuple[ModbusPoint, ...] = (
     ModbusPoint(13279, "battery_firmware_version", "string", 1, None, length=15),
 )
 
+# Legacy SH-K hybrids (SH5K-20, ...). Their firmware answers the SH register layout
+# but silently DROPS reads of ranges it does not implement (no Illegal Data Address
+# exception, the request just times out). Verified live on an SH5K-20: the backup-port
+# and meter block (5722..5745) and the firmware-version strings (13249..13293) never
+# answer, and one timed-out block fails the whole poll. Those ranges are left out.
+SH_K_UNSUPPORTED_RANGES: tuple[tuple[int, int], ...] = ((5722, 5745), (13249, 13293))
+
+
+def _in_unsupported_range(point: ModbusPoint) -> bool:
+    last = point.address + point.register_count - 1
+    return any(point.address <= hi and last >= lo for lo, hi in SH_K_UNSUPPORTED_RANGES)
+
+
+def _is_k_series_grid_frequency_alias(point: ModbusPoint) -> bool:
+    """The RT-only 0.01 Hz grid_frequency at 5241 reads 0 on SH-K and would shadow 5035."""
+    return point.code == "grid_frequency" and point.address == 5241
+
+
+SH_K_INPUT_POINTS: tuple[ModbusPoint, ...] = tuple(
+    p for p in SH_RT_INPUT_POINTS if not _in_unsupported_range(p) and not _is_k_series_grid_frequency_alias(p)
+)
+
 # Register maps keyed by inverter family.
 # SG three-phase string inverters share the low-block layout with SG-RS (phase B/C
 # present when not NAN); hybrid SH-RS/RT share the expanded SH map (MIT mkaiser).
@@ -444,6 +466,7 @@ REGISTER_MAPS: dict[str, tuple[ModbusPoint, ...]] = {
     "sg_rt": SG_RS_INPUT_POINTS,  # three-phase string — same low-block layout (#219)
     "sh_rt": SH_RT_INPUT_POINTS,
     "sh_rs": SH_RT_INPUT_POINTS,  # SH-RS shares the same input-register layout
+    "sh_k": SH_K_INPUT_POINTS,  # legacy SH-K: SH map minus ranges the firmware drops
 }
 
 # Families whose raw daily-yield register does not reset at local midnight, so
@@ -500,7 +523,7 @@ DEVICE_TYPE_CODE_TO_FAMILY: dict[int, str] = {
     3331: "sh_rs",  # SH5K-V13 (0x0D03)
     3334: "sh_rs",  # SH3K6 (0x0D06)
     3335: "sh_rs",  # SH4K6 (0x0D07)
-    3337: "sh_rs",  # SH5K-20 (0x0D09)
+    3337: "sh_k",  # SH5K-20 (0x0D09) — validated live; read-only, no control map
     3338: "sh_rs",  # SH3K6-30 (0x0D0A)
     3339: "sh_rs",  # SH4K6-30 (0x0D0B)
     3340: "sh_rs",  # SH5K-30 (0x0D0C)
